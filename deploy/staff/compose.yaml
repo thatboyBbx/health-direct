@@ -1,0 +1,56 @@
+name: health-direct-staff
+services:
+  database:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: health_direct_staff
+      POSTGRES_USER: health_staff
+      POSTGRES_PASSWORD: ${STAFF_DB_PASSWORD:?Set a random hexadecimal database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "health_staff", "-d", "health_direct_staff"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  app:
+    build:
+      context: ../..
+      dockerfile: deploy/staff/Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      DATABASE_URL: postgresql://health_staff:${STAFF_DB_PASSWORD}@database:5432/health_direct_staff
+      STAFF_LISTEN_HOST: 0.0.0.0
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      - invitations:/app/.staff-test
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3117/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      STAFF_DOMAIN: ${STAFF_DOMAIN:?Set the test hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  database:
+  invitations:
+  certificates:
+  caddy_config:

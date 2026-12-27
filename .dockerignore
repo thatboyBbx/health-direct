@@ -1,0 +1,15 @@
+**
+!package*.json
+!apps/
+!apps/api/
+!apps/web/
+!apps/*/package.json
+!apps/*/tsconfig.json
+!apps/api/nest-cli.json
+!apps/api/prisma/
+!apps/api/prisma/**
+!apps/api/scripts/
+!apps/api/scripts/**
+!apps/*/src/
+!apps/*/src/**
+!apps/web/index.html

@@ -1,0 +1,17 @@
+{
+  "name": "health-direct",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev -w web",
+    "dev:api": "npm run start:dev -w api",
+    "build": "npm run build -w api && npm run build -w web",
+    "db:generate": "npm run db:generate -w api",
+    "db:migrate": "npm run db:migrate -w api",
+    "staff:setup": "npm run build -w api && npm run build:staff -w web && node apps/api/scripts/staff-test.cjs setup",
+    "staff:start": "node apps/api/scripts/staff-test.cjs start",
+    "test": "npm run test -w api"
+  }
+}

@@ -1,0 +1,23 @@
+import { useState } from 'react';
+import { fromCents, money, toCents, useData, useDelayed } from '../../api';
+import { Field } from '../../ui';
+import { AidPlan, AidTerms, Amount, CustomerBrief, Line, planText } from './shared';
+
+type AidForm = Amount & { planId?: string; name: string; memberNo: string; authNo: string; left: string };
+const blank = (c?: CustomerBrief | null): AidForm => ({ name: c?.medicalAidName || '', memberNo: c?.memberNo || '', authNo: '', left: '', type: 'PERCENT', value: '' });
+/** Everything the pharmacist needs to split a sale with a medical aid. The till popup and the dispensary both use it. */
+export function useAid(customer: CustomerBrief | null, lines: (Line & { covered: boolean })[], start: boolean, orderId?: string) {
+  const [aid, setAid] = useState<AidForm | null>(start ? blank(customer) : null), { data: allPlans } = useData<AidPlan[]>('/medical-aids'), plans = (allPlans || []).filter(p => p.isActive);
+  // Until the pharmacist chooses, use the plan that matches the customer's record.
+  const planId = aid ? aid.planId ?? plans.find(p => p.name.toLowerCase() === aid.name.toLowerCase())?.id ?? (aid.name ? 'OTHER' : '') : '', plan = plans.find(p => p.id === planId), member = useDelayed(aid?.memberNo.trim() || ''), { data: cap } = useData<{ left: string | null }>(plan?.capUsd && member ? `/medical-aids/${plan.id}/left?memberNo=${encodeURIComponent(member)}${orderId ? `&orderId=${orderId}` : ''}` : '');
+  const fixed = new Map((plan?.method === 'FIXED' ? plan.prices : []).map(p => [p.packId, toCents(p.amount)])), payable = (packId: string) => plan?.method !== 'FIXED' || fixed.has(packId), covered = new Set(lines.filter(l => l.covered && payable(l.pack.id)).map(l => l.pack.id));
+  const caps = [plan?.capUsd ? toCents(cap?.left ?? plan.capUsd) : null, plan && aid?.left ? toCents(aid.left) : null].filter((c): c is number => c !== null), terms: AidTerms | null = aid && planId ? { covered, amount: planId === 'OTHER' ? { type: aid.type, value: aid.value } : plan?.method === 'PERCENT' ? { type: 'PERCENT', value: plan.percent! } : null, fixed, max: caps.length ? Math.min(...caps) : null } : null;
+  const body = aid && { memberNo: aid.memberNo, authNo: aid.authNo, ...(planId === 'OTHER' ? { name: aid.name, type: aid.type, value: aid.value } : { planId, left: aid.left }) };
+  const coverText = (packId: string) => !payable(packId) ? `${plan!.name} has no price for this pack, so the customer pays` : plan?.method === 'FIXED' ? `Covered: ${plan.name} pays ${money(fromCents(fixed.get(packId)!))} per pack` : 'Covered by the medical aid';
+  const panel = (capped: boolean) => aid && <div className="quote-line"><div className="form-row three"><Field label="Medical aid"><select required value={planId} onChange={e => setAid({ ...aid, planId: e.target.value, left: '' })}><option value="">Choose…</option>{plans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}<option value="OTHER">Not listed: enter by hand</option></select></Field><Field label="Member number"><input required maxLength={60} value={aid.memberNo} onChange={e => setAid({ ...aid, memberNo: e.target.value })}/></Field><Field label="Authorisation no. (optional)"><input maxLength={60} value={aid.authNo} onChange={e => setAid({ ...aid, authNo: e.target.value })}/></Field></div>
+    {plan && <p className="policy">{planText(plan)}.{plan.capUsd && plan.capPeriod !== 'SALE' && cap?.left != null && <> <strong className={Number(cap.left) ? '' : 'bad'}>{money(cap.left)} left for this member.</strong></>}</p>}
+    {plan && <Field label="Amount left on the policy, if the aid told you it is less (optional)"><input inputMode="decimal" pattern="\d{1,7}(\.\d{1,2})?" value={aid.left} onChange={e => setAid({ ...aid, left: e.target.value })}/></Field>}
+    {planId === 'OTHER' && <div className="form-row three"><Field label="Name of the medical aid"><input required maxLength={120} value={aid.name} onChange={e => setAid({ ...aid, planId: 'OTHER', name: e.target.value })}/></Field><Field label="It covers"><select value={aid.type} onChange={e => setAid({ ...aid, type: e.target.value as Amount['type'] })}><option value="PERCENT">A percentage</option><option value="AMOUNT">A fixed amount</option></select></Field><Field label={aid.type === 'PERCENT' ? 'Percentage' : 'Amount (USD)'}><input required inputMode="decimal" pattern="\d{1,7}(\.\d{1,2})?" value={aid.value} onChange={e => setAid({ ...aid, value: e.target.value })}/></Field></div>}
+    {capped && <p className="stock-notice">The spending cap limits what the aid pays, so the customer pays more.</p>}</div>;
+  return { on: !!aid, turn: (on: boolean) => setAid(on ? blank(customer) : null), terms, covered, payable, coverText, body, panel };
+}

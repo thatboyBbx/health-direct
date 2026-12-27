@@ -1,0 +1,4 @@
+{$STAFF_DOMAIN} {
+    encode gzip
+    reverse_proxy app:3117
+}

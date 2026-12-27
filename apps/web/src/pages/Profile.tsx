@@ -1,0 +1,13 @@
+import { useState } from 'react';
+import { call, session, useWorkspace } from '../api';
+import { Action, Field, Form, send, Title } from '../ui';
+
+export function PasswordForm({ onDone }: { onDone: () => Promise<void> | void }) {
+  const blank = { currentPassword: '', newPassword: '', again: '' }, [form, setForm] = useState(blank);
+  return <Form submit="Change password" onSend={async () => { if (form.newPassword !== form.again) throw new Error('The new passwords do not match.'); const { token } = await call('/auth/password', 'POST', form); session.set(token); setForm(blank); await onDone(); }}><Field label="Current password"><input type="password" required autoComplete="current-password" value={form.currentPassword} onChange={e => setForm({ ...form, currentPassword: e.target.value })}/></Field><Field label="New password" hint="At least 15 characters."><input type="password" required minLength={15} maxLength={128} autoComplete="new-password" value={form.newPassword} onChange={e => setForm({ ...form, newPassword: e.target.value })}/></Field><Field label="New password again"><input type="password" required minLength={15} maxLength={128} autoComplete="new-password" value={form.again} onChange={e => setForm({ ...form, again: e.target.value })}/></Field></Form>;
+}
+export function Profile() {
+  const { me, sites, refreshMe } = useWorkspace(), [name, setName] = useState(me.name), [message, setMessage] = useState('');
+  return <><Title title="My account"/>{message && <div className="success" role="status">{message}</div>}<div className="settings-layout"><section className="directory settings-card"><h2>Details</h2><Form submit="Save name" disabled={!name.trim() || name.trim() === me.name} onSend={async () => { await send('/auth/profile', { name }, 'PATCH'); await refreshMe(); setMessage('Your name has been updated.'); }}><Field label="Full name"><input required maxLength={300} autoComplete="name" value={name} onChange={e => setName(e.target.value)}/></Field><Field label="Sign-in email"><input readOnly value={me.email}/></Field></Form><div className="my-roles">{me.assignments.map(a => <p key={a.roleKey + a.siteId}><strong>{a.roleName}</strong>{a.siteId ? ` at ${sites.find(s => s.id === a.siteId)?.name}` : ', every site'}</p>)}</div></section>
+    <section className="directory settings-card"><h2>Password</h2><PasswordForm onDone={() => setMessage('Password changed. Your other devices have been signed out.')}/></section><section className="directory settings-card session-card"><div><h2>Other devices</h2><p>Sign out everywhere except here.</p></div><Action onRun={async () => { await send('/auth/logout-others'); setMessage('Your other devices have been signed out.'); }}>Sign out other devices</Action></section></div></>;
+}

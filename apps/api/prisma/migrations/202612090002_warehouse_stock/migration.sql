@@ -1,0 +1,4 @@
+CREATE TABLE "Product" ("id" TEXT PRIMARY KEY, "name" TEXT NOT NULL, "strength" TEXT NOT NULL, "unit" TEXT NOT NULL, "identityKey" TEXT NOT NULL UNIQUE, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE "StockBatch" ("id" TEXT PRIMARY KEY, "productId" TEXT NOT NULL REFERENCES "Product"("id"), "batchNumber" TEXT NOT NULL, "batchKey" TEXT NOT NULL, "expiryDate" DATE NOT NULL, "quantity" INTEGER NOT NULL DEFAULT 0 CHECK ("quantity" >= 0), UNIQUE ("productId", "batchKey"));
+CREATE INDEX "StockBatch_expiryDate_idx" ON "StockBatch"("expiryDate");
+CREATE TABLE "StockReceipt" ("id" TEXT PRIMARY KEY, "batchId" TEXT NOT NULL REFERENCES "StockBatch"("id"), "quantity" INTEGER NOT NULL CHECK ("quantity" > 0), "receivedById" TEXT NOT NULL REFERENCES "User"("id"), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);

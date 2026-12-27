@@ -1,0 +1,7 @@
+CREATE TYPE "Role" AS ENUM ('WAREHOUSE', 'BRANCH');
+CREATE TYPE "RequestStatus" AS ENUM ('REQUESTED', 'QUOTED', 'APPROVED', 'REJECTED', 'FULFILLED');
+CREATE TABLE "User" ("id" TEXT PRIMARY KEY, "name" TEXT NOT NULL, "email" TEXT NOT NULL UNIQUE, "passwordHash" TEXT NOT NULL, "role" "Role" NOT NULL, "branchId" TEXT REFERENCES "Branch"("id"), "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT "User_role_branch_check" CHECK (("role" = 'WAREHOUSE' AND "branchId" IS NULL) OR ("role" = 'BRANCH' AND "branchId" IS NOT NULL)));
+CREATE TABLE "Session" ("id" TEXT PRIMARY KEY, "tokenHash" TEXT NOT NULL UNIQUE, "userId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE CASCADE, "expiresAt" TIMESTAMP(3) NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE "StockRequest" ("id" TEXT PRIMARY KEY, "branchId" TEXT NOT NULL REFERENCES "Branch"("id"), "createdById" TEXT NOT NULL REFERENCES "User"("id"), "status" "RequestStatus" NOT NULL DEFAULT 'REQUESTED', "notes" TEXT, "quoteNotes" TEXT, "currency" TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL);
+CREATE INDEX "StockRequest_branchId_createdAt_idx" ON "StockRequest"("branchId", "createdAt");
+CREATE TABLE "RequestItem" ("id" TEXT PRIMARY KEY, "requestId" TEXT NOT NULL REFERENCES "StockRequest"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "quantity" INTEGER NOT NULL CHECK ("quantity" > 0), "quotedQuantity" INTEGER CHECK ("quotedQuantity" >= 0), "unitPrice" DECIMAL(12,2) CHECK ("unitPrice" >= 0));

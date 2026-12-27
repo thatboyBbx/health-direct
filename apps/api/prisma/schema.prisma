@@ -1,0 +1,1248 @@
+// Quantities are always in the product's smallest unit (tablet, ml, piece). Packs convert through ProductPack.
+// StockBalance changes only through src/stock/ledger.ts, which writes a StockMovement in the same transaction.
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────── People and access ─────────────
+
+model User {
+  id                    String               @id @default(cuid())
+  name                  String
+  email                 String               @unique
+  passwordHash          String
+  isActive              Boolean              @default(true)
+  mustChangePassword    Boolean              @default(false)
+  professionalRegNo     String?
+  createdAt             DateTime             @default(now())
+  assignments           UserAssignment[]
+  sessions              Session[]
+  auditEvents           AuditEvent[]
+  movements             StockMovement[]
+  stockReceipts         StockReceipt[]
+  requests              StockRequest[]
+  dispatches            Dispatch[]           @relation("DispatchUser")
+  confirmedReceipts     Dispatch[]           @relation("ReceivingUser")
+  adjustmentsRaised     StockAdjustment[]    @relation("AdjustmentRaisedBy")
+  adjustmentsDecided    StockAdjustment[]    @relation("AdjustmentDecidedBy")
+  counts                StockCount[]
+  discrepanciesResolved StockDiscrepancy[]
+  pricesRequested       ProductPrice[]       @relation("PriceRequestedBy")
+  pricesDecided         ProductPrice[]       @relation("PriceDecidedBy")
+  ratesSet              ExchangeRate[]
+  shifts                TillShift[]          @relation("ShiftCashier")
+  shiftsApproved        TillShift[]          @relation("ShiftApprover")
+  sales                 Sale[]
+  refundsRaised         Refund[]             @relation("RefundCashier")
+  refundsDecided        Refund[]             @relation("RefundApprover")
+  prescriptions         Prescription[]
+  onDutySiteId          String?
+  onDutySite            Branch?              @relation(fields: [onDutySiteId], references: [id], onDelete: Restrict)
+  medicinesAdded        CustomerMedicine[]   @relation("MedicineAddedBy")
+  medicinesConfirmed    CustomerMedicine[]   @relation("MedicineConfirmedBy")
+  accountsOpened        CustomerAccount[]
+  accountEntries        AccountEntry[]
+  saleOrders            SaleOrder[]          @relation("OrderCreatedBy")
+  ordersReviewed        SaleOrder[]          @relation("OrderReviewedBy")
+  discountsRequested    DiscountLog[]        @relation("DiscountRequestedBy")
+  discountsDecided      DiscountLog[]        @relation("DiscountDecidedBy")
+  dispensings           Dispensing[]
+  reversals             DispensingReversal[]
+  scriptsWritten        Script[]             @relation("ScriptCreatedBy")
+  scriptsDecided        Script[]             @relation("ScriptDecidedBy")
+  scriptIssues          ScriptIssue[]
+  registerChecks        RegisterCheck[]
+  prescriber            Prescriber?
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique
+  name        String
+  description String           @default("")
+  siteType    SiteType? // blank = the role covers every site
+  isSystem    Boolean          @default(false)
+  permissions RolePermission[]
+  assignments UserAssignment[]
+}
+
+model RolePermission {
+  roleId     String
+  role       Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission String
+
+  @@id([roleId, permission])
+}
+
+model UserAssignment {
+  id     String  @id @default(cuid())
+  userId String
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId String
+  role   Role    @relation(fields: [roleId], references: [id])
+  siteId String? // blank = every site
+  site   Branch? @relation(fields: [siteId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, roleId, siteId])
+  @@index([siteId])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+}
+
+model LoginThrottle {
+  key       String   @id
+  failures  Int      @default(0)
+  expiresAt DateTime
+}
+
+model AuditEvent {
+  id          String   @id @default(cuid())
+  actorId     String
+  actor       User     @relation(fields: [actorId], references: [id])
+  siteId      String?
+  site        Branch?  @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  action      String
+  targetType  String
+  targetId    String
+  description String
+  actorName   String?
+  actorEmail  String?
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@index([siteId, createdAt])
+}
+
+// ───────────── Sites ─────────────
+
+enum SiteType {
+  WAREHOUSE
+  PHARMACY
+  CLINIC
+  DENTAL
+  LAB
+}
+
+model Branch {
+  id                String            @id @default(cuid())
+  code              String            @unique // short code printed on receipts
+  name              String
+  type              SiteType
+  address           String
+  phone             String?
+  hours             String?
+  mapsUrl           String?
+  licenceNo         String?
+  isActive          Boolean           @default(true)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  assignments       UserAssignment[]
+  auditEvents       AuditEvent[]
+  balances          StockBalance[]
+  movements         StockMovement[]
+  stockLevels       StockLevel[]
+  adjustments       StockAdjustment[]
+  counts            StockCount[]
+  receipts          StockReceipt[]
+  requestsMade      StockRequest[]    @relation("RequestingSite")
+  requestsServed    StockRequest[]    @relation("SupplyingSite")
+  prices            ProductPrice[]
+  tills             Till[]
+  prescriptions     Prescription[]
+  pharmacistsOnDuty User[]
+  saleOrders        SaleOrder[]
+  discountLog       DiscountLog[]
+  dispensings       Dispensing[]
+  scripts           Script[]          @relation("ScriptPharmacy")
+  scriptsSent       Script[]          @relation("ScriptClinic")
+  registerChecks    RegisterCheck[]
+}
+
+// ───────────── Products and prices ─────────────
+
+enum DosageForm {
+  TABLET
+  CAPSULE
+  SYRUP
+  SUSPENSION
+  SOLUTION
+  INJECTION
+  CREAM
+  OINTMENT
+  GEL
+  DROPS
+  INHALER
+  SUPPOSITORY
+  PATCH
+  POWDER
+  DEVICE
+  CONSUMABLE
+  REAGENT
+  OTHER
+}
+
+enum SupplyCategory {
+  UNCLASSIFIED // cannot be sold until a pharmacist classifies it
+  NOT_A_MEDICINE
+  HOUSEHOLD_REMEDY
+  PHARMACY_MEDICINE
+  PHARMACIST_INITIATED
+  PRESCRIPTION
+  PRESCRIPTION_10
+  SPECIAL_RESTRICTED
+  DANGEROUS_DRUG
+}
+
+model Product {
+  id                String              @id @default(cuid())
+  name              String
+  brandName         String?
+  strength          String
+  dosageForm        DosageForm          @default(OTHER)
+  unit              String
+  category          String              @default("Uncategorised")
+  productType       String              @default("")
+  supplyCategory    SupplyCategory      @default(UNCLASSIFIED)
+  taxCategoryId     String?
+  taxCategory       TaxCategory?        @relation(fields: [taxCategoryId], references: [id], onDelete: Restrict)
+  registrationNo    String?
+  identityKey       String              @unique
+  searchText        String              @default("")
+  isActive          Boolean             @default(true)
+  createdAt         DateTime            @default(now())
+  ingredients       ProductIngredient[]
+  packs             ProductPack[]
+  aliases           ProductAlias[]
+  batches           StockBatch[]
+  stockLevels       StockLevel[]
+  requestItems      RequestItem[]
+  saleLines         SaleLine[]
+  prescriptionItems PrescriptionItem[]
+  description       String              @default("") // shown when a product card is opened at the till
+  isCommon          Boolean             @default(false) // everyday items, listed first until something else sells more
+  customerMedicines CustomerMedicine[]
+  dispensingLines   DispensingLine[]
+  scriptItems       ScriptItem[]
+  issueItems        ScriptIssueItem[]
+  registerChecks    RegisterCheck[]
+}
+
+model Ingredient {
+  id       String              @id @default(cuid())
+  name     String              @unique
+  products ProductIngredient[]
+}
+
+model ProductIngredient {
+  productId     String
+  product       Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  ingredientId  String
+  ingredient    Ingredient @relation(fields: [ingredientId], references: [id])
+  strengthValue Decimal    @db.Decimal(12, 4)
+  strengthUnit  String
+  perValue      Decimal?   @db.Decimal(12, 4)
+  perUnit       String?
+
+  @@id([productId, ingredientId])
+  @@index([ingredientId, strengthValue, strengthUnit])
+}
+
+model ProductAlias {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  alias     String
+
+  @@unique([productId, alias])
+}
+
+model ProductPack {
+  id           String         @id @default(cuid())
+  productId    String
+  product      Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name         String
+  unitsPerPack Int
+  barcode      String?        @unique
+  isActive     Boolean        @default(true)
+  prices       ProductPrice[]
+  saleLines    SaleLine[]
+
+  orderLines SaleOrderLine[]
+  aidPrices  MedicalAidPrice[]
+
+  @@unique([productId, name])
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Selling price in USD, VAT included. A price is never edited, only replaced.
+model ProductPrice {
+  id            String         @id @default(cuid())
+  packId        String
+  pack          ProductPack    @relation(fields: [packId], references: [id])
+  siteId        String? // blank = every pharmacy
+  site          Branch?        @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  amount        Decimal        @db.Decimal(12, 2)
+  status        ApprovalStatus @default(PENDING)
+  effectiveFrom DateTime?
+  requestedById String
+  requestedBy   User           @relation("PriceRequestedBy", fields: [requestedById], references: [id])
+  decidedById   String?
+  decidedBy     User?          @relation("PriceDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt     DateTime?
+  createdAt     DateTime       @default(now())
+
+  @@index([packId, siteId, status, effectiveFrom])
+}
+
+model TaxCategory {
+  id          String     @id @default(cuid())
+  key         String     @unique
+  name        String
+  ratePercent Decimal    @db.Decimal(5, 2)
+  products    Product[]
+  saleLines   SaleLine[]
+}
+
+/// How many units of this currency buy one US dollar.
+model ExchangeRate {
+  id        String   @id @default(cuid())
+  currency  String   @db.Char(3)
+  perUsd    Decimal  @db.Decimal(18, 6)
+  setById   String
+  setBy     User     @relation(fields: [setById], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([currency, createdAt])
+}
+
+// ───────────── Stock ─────────────
+
+enum StockStatus {
+  AVAILABLE
+  QUARANTINED
+}
+
+enum MovementType {
+  OPENING_BALANCE
+  SUPPLIER_RECEIPT
+  TRANSFER_OUT
+  TRANSFER_IN
+  SALE
+  SALE_REFUND
+  ADJUSTMENT
+  QUARANTINE_OUT
+  QUARANTINE_IN
+  WRITE_OFF
+  DISCREPANCY_FOUND
+}
+
+model StockBatch {
+  id           String               @id @default(cuid())
+  productId    String
+  product      Product              @relation(fields: [productId], references: [id])
+  batchNumber  String
+  batchKey     String
+  expiryDate   DateTime             @db.Date
+  unitCost     Decimal?             @db.Decimal(12, 4) // USD per smallest unit
+  balances     StockBalance[]
+  movements    StockMovement[]
+  receipts     StockReceipt[]
+  reservations StockReservation[]
+  allocations  DispatchAllocation[]
+  adjustments  StockAdjustment[]
+  countLines   StockCountLine[]
+  saleBatches  SaleLineBatch[]
+
+  dispensingLines DispensingLine[]
+
+  @@unique([productId, batchKey])
+  @@index([expiryDate])
+}
+
+model StockBalance {
+  id       String      @id @default(cuid())
+  siteId   String
+  site     Branch      @relation(fields: [siteId], references: [id])
+  batchId  String
+  batch    StockBatch  @relation(fields: [batchId], references: [id])
+  status   StockStatus @default(AVAILABLE)
+  onHand   Int         @default(0)
+  reserved Int         @default(0)
+
+  @@unique([siteId, batchId, status])
+  @@index([batchId])
+}
+
+/// Append-only: a database trigger refuses updates and deletes.
+model StockMovement {
+  id            String       @id @default(cuid())
+  type          MovementType
+  siteId        String
+  site          Branch       @relation(fields: [siteId], references: [id])
+  batchId       String
+  batch         StockBatch   @relation(fields: [batchId], references: [id])
+  status        StockStatus  @default(AVAILABLE)
+  quantity      Int
+  balanceAfter  Int
+  referenceType String
+  referenceId   String
+  note          String?
+  actorId       String? // blank = the system itself, such as the daily expiry check
+  actor         User?        @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  createdAt     DateTime     @default(now())
+
+  @@index([siteId, createdAt])
+  @@index([batchId, createdAt])
+  @@index([referenceType, referenceId])
+}
+
+model StockLevel {
+  siteId       String
+  site         Branch  @relation(fields: [siteId], references: [id])
+  productId    String
+  product      Product @relation(fields: [productId], references: [id])
+  reorderPoint Int
+
+  @@id([siteId, productId])
+}
+
+model StockReceipt {
+  id             String     @id @default(cuid())
+  siteId         String
+  site           Branch     @relation(fields: [siteId], references: [id])
+  batchId        String
+  batch          StockBatch @relation(fields: [batchId], references: [id])
+  quantity       Int
+  unitCost       Decimal?   @db.Decimal(12, 4)
+  supplierName   String?
+  deliveryNoteNo String?
+  receivedById   String
+  receivedBy     User       @relation(fields: [receivedById], references: [id])
+  createdAt      DateTime   @default(now())
+}
+
+enum RequestKind {
+  SUPPLY
+  RETURN
+}
+
+enum RequestStatus {
+  REQUESTED
+  QUOTED
+  APPROVED
+  REJECTED
+  FULFILLED
+  DISPATCHED
+  RECEIVED
+  CANCELLED
+}
+
+model StockRequest {
+  id              String        @id @default(cuid())
+  kind            RequestKind   @default(SUPPLY)
+  branchId        String // the site that will receive the stock
+  branch          Branch        @relation("RequestingSite", fields: [branchId], references: [id])
+  supplyingSiteId String
+  supplyingSite   Branch        @relation("SupplyingSite", fields: [supplyingSiteId], references: [id])
+  createdById     String
+  createdBy       User          @relation(fields: [createdById], references: [id])
+  status          RequestStatus @default(REQUESTED)
+  notes           String?
+  quoteNotes      String? // note from the supplying site
+  currency        String? // kept for orders quoted before transfers moved to cost
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  items           RequestItem[]
+  dispatch        Dispatch?
+
+  @@index([branchId, createdAt])
+  @@index([supplyingSiteId, status])
+}
+
+model RequestItem {
+  id             String               @id @default(cuid())
+  requestId      String
+  request        StockRequest         @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  name           String
+  quantity       Int
+  quotedQuantity Int? // quantity the supplying site confirmed
+  unitPrice      Decimal?             @db.Decimal(12, 2) // legacy quotes only
+  productId      String?
+  product        Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  reservations   StockReservation[]
+  allocations    DispatchAllocation[]
+}
+
+model StockReservation {
+  itemId   String
+  item     RequestItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  batchId  String
+  batch    StockBatch  @relation(fields: [batchId], references: [id])
+  quantity Int
+
+  @@id([itemId, batchId])
+}
+
+model Dispatch {
+  id             String               @id @default(cuid())
+  requestId      String               @unique
+  request        StockRequest         @relation(fields: [requestId], references: [id])
+  dispatchedById String
+  dispatchedBy   User                 @relation("DispatchUser", fields: [dispatchedById], references: [id])
+  dispatchedAt   DateTime             @default(now())
+  receivedById   String?
+  receivedBy     User?                @relation("ReceivingUser", fields: [receivedById], references: [id], onDelete: Restrict)
+  receivedAt     DateTime?
+  receiptNote    String?
+  allocations    DispatchAllocation[]
+}
+
+model DispatchAllocation {
+  id               String            @id @default(cuid())
+  dispatchId       String
+  dispatch         Dispatch          @relation(fields: [dispatchId], references: [id])
+  itemId           String
+  item             RequestItem       @relation(fields: [itemId], references: [id])
+  batchId          String
+  batch            StockBatch        @relation(fields: [batchId], references: [id])
+  stockStatus      StockStatus       @default(AVAILABLE)
+  quantity         Int
+  receivedQuantity Int?
+  discrepancy      StockDiscrepancy?
+
+  @@unique([itemId, batchId])
+}
+
+enum DiscrepancyOutcome {
+  OPEN
+  FOUND_AT_SENDER
+  ARRIVED_LATE
+  LOST
+  DAMAGED
+}
+
+model StockDiscrepancy {
+  id           String             @id @default(cuid())
+  allocationId String             @unique
+  allocation   DispatchAllocation @relation(fields: [allocationId], references: [id])
+  quantity     Int
+  outcome      DiscrepancyOutcome @default(OPEN)
+  note         String?
+  resolvedById String?
+  resolvedBy   User?              @relation(fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolvedAt   DateTime?
+  createdAt    DateTime           @default(now())
+}
+
+enum AdjustmentKind {
+  WRITE_OFF
+  CORRECTION
+  RELEASE // quarantine back to available
+  COUNT
+  OPENING
+}
+
+model StockAdjustment {
+  id          String          @id @default(cuid())
+  siteId      String
+  site        Branch          @relation(fields: [siteId], references: [id])
+  batchId     String
+  batch       StockBatch      @relation(fields: [batchId], references: [id])
+  kind        AdjustmentKind
+  stockStatus StockStatus     @default(AVAILABLE)
+  quantity    Int
+  reason      String
+  status      ApprovalStatus  @default(PENDING)
+  raisedById  String
+  raisedBy    User            @relation("AdjustmentRaisedBy", fields: [raisedById], references: [id])
+  decidedById String?
+  decidedBy   User?           @relation("AdjustmentDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt   DateTime?
+  createdAt   DateTime        @default(now())
+  countLine   StockCountLine?
+
+  @@index([siteId, status])
+}
+
+model StockCount {
+  id          String           @id @default(cuid())
+  siteId      String
+  site        Branch           @relation(fields: [siteId], references: [id])
+  countedById String
+  countedBy   User             @relation(fields: [countedById], references: [id])
+  isOpening   Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  lines       StockCountLine[]
+}
+
+model StockCountLine {
+  id           String           @id @default(cuid())
+  countId      String
+  count        StockCount       @relation(fields: [countId], references: [id], onDelete: Cascade)
+  batchId      String
+  batch        StockBatch       @relation(fields: [batchId], references: [id])
+  expected     Int
+  counted      Int
+  adjustmentId String?          @unique
+  adjustment   StockAdjustment? @relation(fields: [adjustmentId], references: [id], onDelete: Restrict)
+
+  @@unique([countId, batchId])
+}
+
+// ───────────── Prescriptions ─────────────
+
+enum TicketKind {
+  PRESCRIPTION
+  PHARMACIST_INITIATED
+}
+
+enum TicketStatus {
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+/// A customer. Holds only what selling and dispensing need; clinical notes do not belong here.
+model Patient {
+  id             String             @id @default(cuid())
+  name           String
+  phone          String?
+  createdAt      DateTime           @default(now())
+  prescriptions  Prescription[]
+  firstName      String             @default("")
+  surname        String             @default("")
+  address        String?
+  medicalAidName String?
+  memberNo       String?
+  allergies      String?
+  medicines      CustomerMedicine[]
+  account        CustomerAccount?
+  orders         SaleOrder[]
+  sales          Sale[]
+  title          String?
+  dateOfBirth    DateTime?          @db.Date
+  street         String?
+  area           String?
+  city           String?
+  suffix         String? // which person on a shared medical aid number, such as 00 or 01
+  notes          String? // pharmacists only
+  smsConsent     Boolean            @default(false)
+  mainMemberId   String?
+  mainMember     Patient?           @relation("Family", fields: [mainMemberId], references: [id], onDelete: Restrict)
+  dependants     Patient[]          @relation("Family")
+  scripts        Script[]
+}
+
+/// A pharmacist's release: the till cannot sell controlled items without one.
+model Prescription {
+  id              String             @id @default(cuid())
+  number          Int                @unique @default(autoincrement())
+  kind            TicketKind
+  status          TicketStatus       @default(READY)
+  siteId          String
+  site            Branch             @relation(fields: [siteId], references: [id])
+  patientId       String
+  patient         Patient            @relation(fields: [patientId], references: [id])
+  prescriberName  String?
+  prescriberRegNo String?
+  issuedOn        DateTime?          @db.Date
+  notes           String?
+  releasedById    String
+  releasedBy      User               @relation(fields: [releasedById], references: [id])
+  createdAt       DateTime           @default(now())
+  items           PrescriptionItem[]
+  sales           Sale[]
+
+  order SaleOrder?
+
+  @@index([siteId, status, createdAt])
+}
+
+model PrescriptionItem {
+  id             String       @id @default(cuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product      @relation(fields: [productId], references: [id])
+  directions     String
+  quantity       Int
+  dispensed      Int          @default(0)
+
+  @@unique([prescriptionId, productId])
+}
+
+// ───────────── Point of sale ─────────────
+
+model Till {
+  id            String      @id @default(cuid())
+  siteId        String
+  site          Branch      @relation(fields: [siteId], references: [id])
+  name          String
+  code          String
+  lastReceiptNo Int         @default(0)
+  isActive      Boolean     @default(true)
+  shifts        TillShift[]
+
+  @@unique([siteId, code])
+}
+
+model TillShift {
+  id           String           @id @default(cuid())
+  tillId       String
+  till         Till             @relation(fields: [tillId], references: [id])
+  cashierId    String
+  cashier      User             @relation("ShiftCashier", fields: [cashierId], references: [id])
+  openedAt     DateTime         @default(now())
+  closedAt     DateTime?
+  closeNote    String?
+  approvedById String?
+  approvedBy   User?            @relation("ShiftApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt   DateTime?
+  cashCounts   TillShiftCount[]
+  sales        Sale[]
+  refunds      Refund[]
+
+  accountPayments AccountEntry[]
+
+  @@index([tillId, openedAt])
+}
+
+model TillShiftCount {
+  shiftId      String
+  shift        TillShift @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  currency     String    @db.Char(3)
+  openingFloat Decimal   @db.Decimal(14, 2)
+  expected     Decimal?  @db.Decimal(14, 2)
+  counted      Decimal?  @db.Decimal(14, 2)
+
+  @@id([shiftId, currency])
+}
+
+/// Never edited after it is saved; mistakes are refunded.
+model Sale {
+  id             String        @id @default(cuid())
+  receiptNo      String        @unique
+  idempotencyKey String        @unique // the same sale sent twice is stored once
+  shiftId        String
+  shift          TillShift     @relation(fields: [shiftId], references: [id])
+  cashierId      String
+  cashier        User          @relation(fields: [cashierId], references: [id])
+  prescriptionId String?
+  prescription   Prescription? @relation(fields: [prescriptionId], references: [id], onDelete: Restrict)
+  total          Decimal       @db.Decimal(12, 2) // USD, VAT included
+  tax            Decimal       @db.Decimal(12, 2)
+  fiscalStatus   String        @default("NOT_CONFIGURED") // NOT_CONFIGURED, PENDING, SIGNED, FAILED
+  fiscalData     Json?
+  soldAt         DateTime      @default(now())
+  lines          SaleLine[]
+  payments       Payment[]
+  refunds        Refund[]
+
+  customerId     String?
+  customer       Patient?       @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  subtotal       Decimal        @default(0) @db.Decimal(12, 2)
+  discount       Decimal        @default(0) @db.Decimal(12, 2)
+  discountReason String?
+  order          SaleOrder?
+  accountEntries AccountEntry[]
+  dispensingId   String?        @unique
+  dispensing     Dispensing?    @relation(fields: [dispensingId], references: [id], onDelete: Restrict)
+
+  @@index([shiftId, soldAt])
+  @@index([soldAt])
+  @@index([customerId, soldAt])
+}
+
+model SaleLine {
+  id            String          @id @default(cuid())
+  saleId        String
+  sale          Sale            @relation(fields: [saleId], references: [id])
+  productId     String
+  product       Product         @relation(fields: [productId], references: [id])
+  packId        String
+  pack          ProductPack     @relation(fields: [packId], references: [id])
+  description   String // product and pack as sold
+  packs         Int
+  quantity      Int // smallest units
+  packPrice     Decimal         @db.Decimal(12, 2)
+  taxCategoryId String?
+  taxCategory   TaxCategory?    @relation(fields: [taxCategoryId], references: [id], onDelete: Restrict)
+  taxPercent    Decimal         @db.Decimal(5, 2)
+  tax           Decimal         @db.Decimal(12, 2)
+  lineTotal     Decimal         @db.Decimal(12, 2)
+  batches       SaleLineBatch[]
+  refundLines   RefundLine[]
+  discount      Decimal         @default(0) @db.Decimal(12, 2)
+  aidUsd        Decimal         @default(0) @db.Decimal(12, 2) // part of this line paid by the medical aid
+}
+
+model SaleLineBatch {
+  saleLineId String
+  saleLine   SaleLine   @relation(fields: [saleLineId], references: [id])
+  batchId    String
+  batch      StockBatch @relation(fields: [batchId], references: [id])
+  quantity   Int
+  unitCost   Decimal?   @db.Decimal(12, 4)
+
+  @@id([saleLineId, batchId])
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  CARD
+  MEDICAL_AID
+  ACCOUNT
+}
+
+/// Change given back is a second CASH row with a negative amount.
+model Payment {
+  id             String        @id @default(cuid())
+  saleId         String
+  sale           Sale          @relation(fields: [saleId], references: [id])
+  method         PaymentMethod
+  currency       String        @db.Char(3)
+  amount         Decimal       @db.Decimal(14, 2)
+  perUsd         Decimal       @default(1) @db.Decimal(18, 6)
+  amountUsd      Decimal       @db.Decimal(12, 2)
+  reference      String?
+  medicalAidName String?
+  memberNo       String?
+
+  @@index([saleId])
+}
+
+model Refund {
+  id          String         @id @default(cuid())
+  saleId      String
+  sale        Sale           @relation(fields: [saleId], references: [id])
+  shiftId     String
+  shift       TillShift      @relation(fields: [shiftId], references: [id])
+  raisedById  String
+  raisedBy    User           @relation("RefundCashier", fields: [raisedById], references: [id])
+  reason      String
+  method      PaymentMethod
+  currency    String         @db.Char(3)
+  amount      Decimal        @db.Decimal(14, 2)
+  amountUsd   Decimal        @db.Decimal(12, 2)
+  status      ApprovalStatus @default(PENDING)
+  decidedById String?
+  decidedBy   User?          @relation("RefundApprover", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt   DateTime?
+  createdAt   DateTime       @default(now())
+  lines       RefundLine[]
+
+  aidUsd         Decimal        @default(0) @db.Decimal(12, 2) // part owed back to the medical aid
+  accountUsd     Decimal        @default(0) @db.Decimal(12, 2) // part taken off the customer's account
+  accountEntries AccountEntry[]
+
+  @@index([saleId])
+}
+
+model RefundLine {
+  id         String   @id @default(cuid())
+  refundId   String
+  refund     Refund   @relation(fields: [refundId], references: [id])
+  saleLineId String
+  saleLine   SaleLine @relation(fields: [saleLineId], references: [id])
+  packs      Int
+  resellable Boolean  @default(false) // false sends the item to quarantine
+}
+
+// ───────────── Customers: medicines on record and shop accounts ─────────────
+
+model CustomerMedicine {
+  id             String   @id @default(cuid())
+  patientId      String
+  patient        Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product  @relation(fields: [productId], references: [id])
+  quantity       Int // usual amount, in smallest units
+  directions     String   @default("")
+  prescriberName String?
+  isActive       Boolean  @default(true)
+  addedById      String
+  addedBy        User     @relation("MedicineAddedBy", fields: [addedById], references: [id])
+  confirmedById  String? // blank = told to the till, not yet checked by a pharmacist
+  confirmedBy    User?    @relation("MedicineConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([patientId, productId])
+}
+
+model CustomerAccount {
+  id          String         @id @default(cuid())
+  number      Int            @unique @default(autoincrement())
+  patientId   String         @unique
+  patient     Patient        @relation(fields: [patientId], references: [id])
+  creditLimit Decimal        @db.Decimal(12, 2)
+  isActive    Boolean        @default(true)
+  openedById  String
+  openedBy    User           @relation(fields: [openedById], references: [id])
+  createdAt   DateTime       @default(now())
+  entries     AccountEntry[]
+}
+
+enum AccountEntryType {
+  SALE
+  PAYMENT
+  REFUND
+}
+
+/// Append-only. The balance is the sum of amounts: positive means the customer owes the shop.
+model AccountEntry {
+  id        String           @id @default(cuid())
+  accountId String
+  account   CustomerAccount  @relation(fields: [accountId], references: [id])
+  type      AccountEntryType
+  amount    Decimal          @db.Decimal(12, 2) // USD
+  saleId    String?
+  sale      Sale?            @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  refundId  String?
+  refund    Refund?          @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  shiftId   String?
+  shift     TillShift?       @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  method    PaymentMethod?
+  currency  String?          @db.Char(3)
+  tendered  Decimal?         @db.Decimal(14, 2)
+  reference String?
+  actorId   String
+  actor     User             @relation(fields: [actorId], references: [id])
+  createdAt DateTime         @default(now())
+
+  @@index([accountId, createdAt])
+  @@index([shiftId])
+}
+
+/// How one medical aid plan pays. Any method can also carry a spending cap.
+enum AidMethod {
+  PERCENT
+  FIXED
+}
+
+enum AidCapPeriod {
+  SALE
+  MONTH
+  YEAR
+}
+
+model MedicalAidPlan {
+  id        String            @id @default(cuid())
+  name      String            @unique
+  method    AidMethod
+  percent   Decimal?          @db.Decimal(5, 2)
+  capUsd    Decimal?          @db.Decimal(12, 2)
+  capPeriod AidCapPeriod?
+  isActive  Boolean           @default(true)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  prices    MedicalAidPrice[]
+  orders    SaleOrder[]
+}
+
+/// What a fixed-price plan pays for one pack. A pack that is not listed is not covered.
+model MedicalAidPrice {
+  planId String
+  plan   MedicalAidPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  packId String
+  pack   ProductPack    @relation(fields: [packId], references: [id])
+  amount Decimal        @db.Decimal(12, 2)
+
+  @@id([planId, packId])
+}
+
+enum DiscountDecision {
+  APPROVED
+  REMOVED
+  DENIED
+}
+
+/// Append-only: every discount a pharmacist decided on, kept for the directors.
+model DiscountLog {
+  id            String           @id @default(cuid())
+  orderId       String
+  order         SaleOrder        @relation(fields: [orderId], references: [id])
+  siteId        String
+  site          Branch           @relation(fields: [siteId], references: [id])
+  decision      DiscountDecision
+  type          AmountType
+  value         Decimal          @db.Decimal(12, 2)
+  subtotal      Decimal          @db.Decimal(12, 2)
+  amountUsd     Decimal          @db.Decimal(12, 2)
+  reason        String
+  note          String?
+  requestedById String
+  requestedBy   User             @relation("DiscountRequestedBy", fields: [requestedById], references: [id])
+  decidedById   String
+  decidedBy     User             @relation("DiscountDecidedBy", fields: [decidedById], references: [id])
+  createdAt     DateTime         @default(now())
+
+  @@index([createdAt])
+  @@index([orderId, createdAt])
+}
+
+// ───────────── Till orders: saved, queued, with the pharmacist, or out for delivery ─────────────
+
+enum OrderStatus {
+  SAVED
+  QUEUED
+  AWAITING_PHARMACIST
+  APPROVED
+  DENIED
+  OUT_FOR_DELIVERY
+  COMPLETED
+  CANCELLED
+}
+
+enum AmountType {
+  PERCENT
+  AMOUNT
+}
+
+model SaleOrder {
+  id              String          @id @default(cuid())
+  number          Int             @unique @default(autoincrement())
+  version         Int             @default(1) // rises with every change, so nobody approves an order they have not seen
+  siteId          String
+  site            Branch          @relation(fields: [siteId], references: [id])
+  status          OrderStatus
+  customerId      String?
+  customer        Patient?        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdById     String
+  createdBy       User            @relation("OrderCreatedBy", fields: [createdById], references: [id])
+  note            String?
+  total           Decimal         @db.Decimal(12, 2)
+  discountType    AmountType?
+  discountValue   Decimal?        @db.Decimal(12, 2)
+  discountReason  String?
+  aidRequested    Boolean         @default(false)
+  aidName         String?
+  aidMemberNo     String?
+  aidAuthNo       String?
+  aidType         AmountType?
+  aidValue        Decimal?        @db.Decimal(12, 2)
+  aidUsd          Decimal         @default(0) @db.Decimal(12, 2)
+  reviewedById    String?
+  reviewedBy      User?           @relation("OrderReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt      DateTime?
+  reviewNote      String?
+  prescriptionId  String?         @unique
+  prescription    Prescription?   @relation(fields: [prescriptionId], references: [id], onDelete: Restrict)
+  queueNo         Int?
+  queuedAt        DateTime?
+  deliveryAddress String?
+  deliveryPhone   String?
+  driver          String?
+  sentAt          DateTime?
+  saleId          String?         @unique
+  sale            Sale?           @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  lines           SaleOrderLine[]
+  aidPlanId       String?
+  aidPlan         MedicalAidPlan? @relation(fields: [aidPlanId], references: [id], onDelete: Restrict)
+  aidMaxUsd       Decimal?        @db.Decimal(12, 2) // what was left under the cap when the pharmacist approved
+  discountLog     DiscountLog[]
+  dispensingRef   String? // stock already handed to a driver under this reference
+  scriptIssue     ScriptIssue?
+
+  @@index([siteId, status, updatedAt])
+  @@index([aidPlanId, aidMemberNo])
+}
+
+model SaleOrderLine {
+  orderId    String
+  order      SaleOrder   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  packId     String
+  pack       ProductPack @relation(fields: [packId], references: [id])
+  packs      Int
+  directions String      @default("")
+  aidCovered Boolean     @default(false)
+  aidFixed   Decimal?    @db.Decimal(12, 2) // fixed amount the plan pays per pack
+
+  @@id([orderId, packId])
+}
+
+// ───────────── Dispensing bridge: owned by the stock system. Only dispensing-bridge.ts writes here ─────────────
+
+model Dispensing {
+  id           String               @id @default(cuid())
+  reference    String
+  branchId     String
+  branch       Branch               @relation(fields: [branchId], references: [id])
+  recordedById String
+  recordedBy   User                 @relation(fields: [recordedById], references: [id])
+  recordedAt   DateTime             @default(now())
+  lines        DispensingLine[]
+  reversals    DispensingReversal[]
+  sale         Sale?
+
+  @@unique([branchId, reference])
+}
+
+model DispensingLine {
+  dispensingId String
+  dispensing   Dispensing @relation(fields: [dispensingId], references: [id])
+  batchId      String
+  batch        StockBatch @relation(fields: [batchId], references: [id])
+  productId    String
+  product      Product    @relation(fields: [productId], references: [id])
+  quantity     Int
+  reversed     Int        @default(0)
+
+  @@id([dispensingId, batchId])
+}
+
+model DispensingReversal {
+  id           String     @id @default(cuid())
+  dispensingId String
+  dispensing   Dispensing @relation(fields: [dispensingId], references: [id])
+  branchId     String
+  reference    String
+  reason       String
+  lines        Json
+  recordedById String
+  recordedBy   User       @relation(fields: [recordedById], references: [id])
+  recordedAt   DateTime   @default(now())
+
+  @@unique([branchId, reference])
+}
+
+// ───────────── Dispensary ─────────────
+
+model Prescriber {
+  id        String   @id @default(cuid())
+  name      String
+  regNo     String?
+  practice  String?
+  phone     String?
+  userId    String?  @unique // one of our own clinic staff
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  scripts   Script[]
+}
+
+enum ScriptStatus {
+  SENT
+  ACTIVE
+  DECLINED
+  CANCELLED
+  FINISHED
+}
+
+/// A prescription as written. What was handed out, what is owed and what may be repeated are worked out from its issues.
+model Script {
+  id           String        @id @default(cuid())
+  number       Int           @unique @default(autoincrement())
+  status       ScriptStatus
+  siteId       String
+  site         Branch        @relation("ScriptPharmacy", fields: [siteId], references: [id])
+  fromSiteId   String?
+  fromSite     Branch?       @relation("ScriptClinic", fields: [fromSiteId], references: [id], onDelete: Restrict)
+  patientId    String
+  patient      Patient       @relation(fields: [patientId], references: [id])
+  prescriberId String
+  prescriber   Prescriber    @relation(fields: [prescriberId], references: [id])
+  issuedOn     DateTime      @db.Date
+  repeats      Int           @default(0)
+  repeatDays   Int?
+  note         String?
+  createdById  String
+  createdBy    User          @relation("ScriptCreatedBy", fields: [createdById], references: [id])
+  decidedById  String?
+  decidedBy    User?         @relation("ScriptDecidedBy", fields: [decidedById], references: [id], onDelete: Restrict)
+  decisionNote String?
+  createdAt    DateTime      @default(now())
+  items        ScriptItem[]
+  issues       ScriptIssue[]
+
+  @@index([siteId, status, createdAt])
+  @@index([fromSiteId, createdAt])
+  @@index([patientId])
+}
+
+model ScriptItem {
+  scriptId   String
+  script     Script  @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product @relation(fields: [productId], references: [id])
+  quantity   Int // smallest units, each time it is issued
+  directions String
+
+  @@id([scriptId, productId])
+}
+
+enum IssueKind {
+  SUPPLY
+  OWING
+  WRITTEN_OFF
+}
+
+model ScriptIssue {
+  id         String            @id @default(cuid())
+  scriptId   String
+  script     Script            @relation(fields: [scriptId], references: [id])
+  kind       IssueKind
+  orderId    String?           @unique
+  order      SaleOrder?        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  requestKey String            @unique
+  note       String?
+  issuedById String
+  issuedBy   User              @relation(fields: [issuedById], references: [id])
+  createdAt  DateTime          @default(now())
+  items      ScriptIssueItem[]
+
+  @@index([scriptId, createdAt])
+}
+
+model ScriptIssueItem {
+  issueId   String
+  issue     ScriptIssue @relation(fields: [issueId], references: [id])
+  productId String
+  product   Product     @relation(fields: [productId], references: [id])
+  quantity  Int
+
+  @@id([issueId, productId])
+}
+
+/// Append-only: a pharmacist counted a dangerous drug against the register.
+model RegisterCheck {
+  id          String   @id @default(cuid())
+  siteId      String
+  site        Branch   @relation(fields: [siteId], references: [id])
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  expected    Int
+  counted     Int
+  note        String?
+  witness     String?
+  checkedById String
+  checkedBy   User     @relation(fields: [checkedById], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@index([siteId, productId, createdAt])
+}
